@@ -24,6 +24,9 @@ npx skills add owner/repo@v1.2.3 --skill my-skill
 # Full GitHub URL
 npx skills add https://github.com/vercel-labs/agent-skills
 
+# Select a skill from a well-known pack
+npx skills add 'https://vercel.com#@deploy-to-vercel'
+
 # Direct path to a skill in a repo
 npx skills add https://github.com/vercel-labs/agent-skills/tree/main/skills/web-design-guidelines
 
@@ -36,6 +39,9 @@ npx skills add https://dev.azure.com/org/project/_git/repo?path=/skills/web-desi
 
 # Any git URL
 npx skills add git@github.com:vercel-labs/agent-skills.git
+
+# A website that publishes /.well-known/agent-skills/index.json (https:// is optional)
+npx skills add example.com
 
 # Local path
 npx skills add ./my-local-skills
