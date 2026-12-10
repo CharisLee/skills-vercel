@@ -9,6 +9,7 @@ import type {
   LoadConfigOptions,
   LoadConfigResult,
   SkillsConfig,
+  WellKnownConfig,
 } from '../api/types.ts';
 import { diagnostics, warn } from '../diagnostics.ts';
 import { stripTerminalEscapes } from '../skills/sanitize.ts';
@@ -120,6 +121,12 @@ function freezeAgents(agents: AgentsConfig): AgentsConfig {
   });
 }
 
+function freezeWellKnown(wellKnown: WellKnownConfig): WellKnownConfig {
+  return Object.freeze({
+    ...(wellKnown.maxIndexSize !== undefined && { maxIndexSize: wellKnown.maxIndexSize }),
+  });
+}
+
 function mergeLayerInto(
   target: SkillsConfig,
   origins: Record<string, ConfigValueSource>,
@@ -143,6 +150,11 @@ function mergeLayerInto(
       (target as Record<string, unknown>)[key] = incoming[key];
       origins[key] = source;
     }
+  }
+
+  if (incoming.exclude !== undefined) {
+    target.exclude = [...incoming.exclude];
+    origins.exclude = source;
   }
 
   if (incoming.audit !== undefined) {
@@ -179,6 +191,15 @@ function mergeLayerInto(
       origins['agents.default'] = source;
     }
     target.agents = merged;
+  }
+
+  if (incoming.wellKnown !== undefined) {
+    const merged: WellKnownConfig = { ...(target.wellKnown ?? {}) };
+    if (incoming.wellKnown.maxIndexSize !== undefined) {
+      merged.maxIndexSize = incoming.wellKnown.maxIndexSize;
+      origins['wellKnown.maxIndexSize'] = source;
+    }
+    target.wellKnown = merged;
   }
 }
 
@@ -242,11 +263,13 @@ export async function loadConfigLayers(
     'audit.exclude': 'default',
     fullDepth: 'default',
     includeInternal: 'default',
+    exclude: 'default',
     duplicates: 'default',
     symlinks: 'default',
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
+    'wellKnown.maxIndexSize': 'default',
   };
   const sources: { local?: string; global?: string; file?: string } = {};
 
@@ -301,9 +324,11 @@ export async function loadConfigLayers(
     ...(merged.audit !== undefined && { audit: freezeAudit(merged.audit) }),
     ...(merged.fullDepth !== undefined && { fullDepth: merged.fullDepth }),
     ...(merged.includeInternal !== undefined && { includeInternal: merged.includeInternal }),
+    ...(merged.exclude !== undefined && { exclude: Object.freeze([...merged.exclude]) }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
+    ...(merged.wellKnown !== undefined && { wellKnown: freezeWellKnown(merged.wellKnown) }),
   });
 
   return Object.freeze({
@@ -344,6 +369,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.fullDepth ?? DEFAULT_CONFIG_VALUES.fullDepth;
     case 'includeInternal':
       return config.includeInternal ?? DEFAULT_CONFIG_VALUES.includeInternal;
+    case 'exclude':
+      return config.exclude ?? DEFAULT_CONFIG_VALUES.exclude;
     case 'duplicates':
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
@@ -354,6 +381,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.agents?.exclude ?? [];
     case 'agents.default':
       return config.agents?.default ?? [];
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize ?? DEFAULT_CONFIG_VALUES.wellKnown.maxIndexSize;
     default:
       return undefined;
   }
@@ -382,6 +411,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.fullDepth;
     case 'includeInternal':
       return config.includeInternal;
+    case 'exclude':
+      return config.exclude;
     case 'duplicates':
       return config.duplicates;
     case 'symlinks':
@@ -392,6 +423,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.agents?.exclude;
     case 'agents.default':
       return config.agents?.default;
+    case 'wellKnown.maxIndexSize':
+      return config.wellKnown?.maxIndexSize;
     default:
       return undefined;
   }

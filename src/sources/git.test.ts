@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { rmSync } from 'fs';
+import { devNull } from 'os';
+import { resolve } from 'path';
 
 const simpleGitMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
@@ -23,6 +25,7 @@ import {
   isGitHubHttpsCloneUrl,
   isGitHubSsoAuthError,
   isMissingRefError,
+  normalizeSparseSubpath,
   parseGitHubRepoUrl,
 } from './git.ts';
 
@@ -80,6 +83,9 @@ describe('git clone fallbacks', () => {
   beforeEach(() => {
     simpleGitMock.mockReset();
     execFileMock.mockReset();
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
+    }
   });
 
   afterEach(() => {
@@ -151,6 +157,8 @@ describe('git clone fallbacks', () => {
           'filter.lfs.clean=',
           'filter.lfs.process=',
           'core.longpaths=true',
+          `core.hooksPath=${devNull}`,
+          'core.fsmonitor=false',
         ],
         unsafe: {
           allowUnsafeAskPass: true,
@@ -164,7 +172,10 @@ describe('git clone fallbacks', () => {
           allowUnsafeProtocolOverride: true,
           allowUnsafeSshCommand: true,
           allowUnsafeUrlRewrite: true,
+          allowUnsafeHooksPath: true,
+          allowUnsafeFsMonitor: true,
         },
+        allowConfig: expect.arrayContaining(['filter.lfs.required']),
         allowEnvironment: expect.arrayContaining([
           'EDITOR',
           'GIT_ASKPASS',
@@ -206,6 +217,28 @@ describe('git clone fallbacks', () => {
     );
   });
 
+  it('resolves relative path-bearing Git env vars against the caller cwd', async () => {
+    vi.stubEnv('GIT_EXEC_PATH', '.githooks');
+    vi.stubEnv('GIT_TEMPLATE_DIR', 'templates');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '.gitconfig');
+    vi.stubEnv('GIT_CONFIG_SYSTEM', '');
+    const client = createGitClientMock(vi.fn().mockResolvedValue(undefined));
+    const submoduleClient = createGitClientMock(vi.fn());
+    simpleGitMock.mockReturnValueOnce(client).mockReturnValueOnce(submoduleClient);
+
+    const tempDir = await cloneRepo('https://gitlab.com/acme/skills.git');
+    createdDirs.push(tempDir);
+
+    const expected = expect.objectContaining({
+      GIT_EXEC_PATH: resolve('.githooks'),
+      GIT_TEMPLATE_DIR: resolve('templates'),
+      GIT_CONFIG_GLOBAL: resolve('.gitconfig'),
+      GIT_CONFIG_SYSTEM: '',
+    });
+    expect(client.env).toHaveBeenCalledWith(expected);
+    expect(submoduleClient.env).toHaveBeenCalledWith(expected);
+  });
+
   it.each([
     [
       {
@@ -215,6 +248,7 @@ describe('git clone fallbacks', () => {
       },
     ],
     [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow=always'" }],
+    [{ GIT_CONFIG_PARAMETERS: "'protocol.file.allow'='always'" }],
   ])('allows the file protocol for submodules only on explicit opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
@@ -245,6 +279,7 @@ describe('git clone fallbacks', () => {
         GIT_CONFIG_VALUE_0: 'always',
       },
     ],
+    [{ GIT_CONFIG_PARAMETERS: "'foo.bar'='protocol.file.allow=always'" }],
   ])('keeps submodules network-only without the exact opt-in: %j', async (env) => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     const submoduleClient = createGitClientMock(vi.fn());
@@ -334,7 +369,11 @@ describe('git clone fallbacks', () => {
       2,
       'gh',
       ['repo', 'clone', 'Giphy/giphy-codex-skills', tempDir, '--', '--depth=1'],
-      expect.any(Object),
+      expect.objectContaining({
+        env: expect.objectContaining({
+          GIT_CONFIG_PARAMETERS: `'core.hooksPath=${devNull}' 'core.fsmonitor=false'`,
+        }),
+      }),
       expect.any(Function)
     );
   });
@@ -534,7 +573,6 @@ describe('git clone fallbacks', () => {
       'allowUnsafePack',
       'allowUnsafeExec',
       'allowUnsafeTemplateDir',
-      'allowUnsafeHooksPath',
       'allowUnsafeSubmodule',
       'allowUnsafeAlias',
     ]) {
@@ -696,5 +734,36 @@ describe('isMissingRefError', () => {
   it('does not match unrelated errors', () => {
     expect(isMissingRefError('fatal: Authentication failed')).toBe(false);
     expect(isMissingRefError('fatal: unable to access: timed out')).toBe(false);
+  });
+});
+
+describe('normalizeSparseSubpath', () => {
+  it('trims leading and trailing slashes from valid subpaths', () => {
+    expect(normalizeSparseSubpath('skills/my-skill')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('/skills/my-skill/')).toBe('skills/my-skill');
+    expect(normalizeSparseSubpath('///skills/my-skill///')).toBe('skills/my-skill');
+  });
+
+  it('rejects empty, malformed, traversal, and excessively long subpaths', () => {
+    expect(normalizeSparseSubpath(undefined)).toBeNull();
+    expect(normalizeSparseSubpath('')).toBeNull();
+    expect(normalizeSparseSubpath('///')).toBeNull();
+    expect(normalizeSparseSubpath('skills//my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/./my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/../my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('-leading-dash')).toBeNull();
+    expect(normalizeSparseSubpath('skills\\my-skill')).toBeNull();
+    expect(normalizeSparseSubpath('skills/bad\x00path')).toBeNull();
+    expect(normalizeSparseSubpath('a'.repeat(4097))).toBeNull();
+  });
+
+  it('rejects long internal slash runs followed by a non-slash in linear time', () => {
+    const withinLimit = `a${'/'.repeat(4000)}b`;
+    const overLimit = `a${'/'.repeat(100_000)}b`;
+
+    const start = performance.now();
+    expect(normalizeSparseSubpath(withinLimit)).toBeNull();
+    expect(normalizeSparseSubpath(overLimit)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
   });
 });
