@@ -6,6 +6,7 @@ import type {
   AgentsConfig,
   AuditConfig,
   ConfigValueSource,
+  GitConfig,
   LoadConfigOptions,
   LoadConfigResult,
   SkillsConfig,
@@ -113,6 +114,12 @@ function freezeAudit(audit: boolean | AuditConfig): boolean | AuditConfig {
   });
 }
 
+function freezeGit(git: GitConfig): GitConfig {
+  return Object.freeze({
+    ...(git.submodules !== undefined && { submodules: git.submodules }),
+  });
+}
+
 function freezeAgents(agents: AgentsConfig): AgentsConfig {
   return Object.freeze({
     ...(agents.include !== undefined && { include: Object.freeze([...agents.include]) }),
@@ -176,6 +183,15 @@ function mergeLayerInto(
       merged.exclude === undefined && merged.enabled !== undefined ? merged.enabled : merged;
   }
 
+  if (incoming.git !== undefined) {
+    const merged: GitConfig = { ...(target.git ?? {}) };
+    if (incoming.git.submodules !== undefined) {
+      merged.submodules = incoming.git.submodules;
+      origins['git.submodules'] = source;
+    }
+    target.git = merged;
+  }
+
   if (incoming.agents !== undefined) {
     const merged: AgentsConfig = { ...(target.agents ?? {}) };
     if (incoming.agents.include !== undefined) {
@@ -225,6 +241,8 @@ function applyCuratedEnvOverrides(
 }
 
 export interface InternalLoadConfigOptions extends LoadConfigOptions {
+  /** Skip all YAML config files while retaining curated environment overrides. */
+  disableFiles?: boolean;
   /** Process environment override (primarily for tests). @default process.env */
   processEnv?: NodeJS.ProcessEnv;
 }
@@ -266,6 +284,7 @@ export async function loadConfigLayers(
     exclude: 'default',
     duplicates: 'default',
     symlinks: 'default',
+    'git.submodules': 'default',
     'agents.include': 'default',
     'agents.exclude': 'default',
     'agents.default': 'default',
@@ -273,7 +292,7 @@ export async function loadConfigLayers(
   };
   const sources: { local?: string; global?: string; file?: string } = {};
 
-  const disableFiles = useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG);
+  const disableFiles = options.disableFiles || (useEnv && isTruthyEnv(env.SKILLS_NO_CONFIG));
   const explicitPath =
     options.path ?? (useEnv && env.SKILLS_CONFIG?.trim() ? env.SKILLS_CONFIG.trim() : undefined);
 
@@ -327,6 +346,7 @@ export async function loadConfigLayers(
     ...(merged.exclude !== undefined && { exclude: Object.freeze([...merged.exclude]) }),
     ...(merged.duplicates !== undefined && { duplicates: merged.duplicates }),
     ...(merged.symlinks !== undefined && { symlinks: merged.symlinks }),
+    ...(merged.git !== undefined && { git: freezeGit(merged.git) }),
     ...(merged.agents !== undefined && { agents: freezeAgents(merged.agents) }),
     ...(merged.wellKnown !== undefined && { wellKnown: freezeWellKnown(merged.wellKnown) }),
   });
@@ -375,6 +395,8 @@ export function getEffectiveConfigValue(config: SkillsConfig, key: string): unkn
       return config.duplicates ?? DEFAULT_CONFIG_VALUES.duplicates;
     case 'symlinks':
       return config.symlinks ?? DEFAULT_CONFIG_VALUES.symlinks;
+    case 'git.submodules':
+      return config.git?.submodules ?? DEFAULT_CONFIG_VALUES.git.submodules;
     case 'agents.include':
       return config.agents?.include ?? [];
     case 'agents.exclude':
@@ -417,6 +439,8 @@ export function getRawConfigValue(config: SkillsConfig, key: string): unknown {
       return config.duplicates;
     case 'symlinks':
       return config.symlinks;
+    case 'git.submodules':
+      return config.git?.submodules;
     case 'agents.include':
       return config.agents?.include;
     case 'agents.exclude':
